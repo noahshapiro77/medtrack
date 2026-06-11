@@ -1,0 +1,886 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover"/>
+  <meta name="theme-color" content="#0f1623"/>
+  <meta name="apple-mobile-web-app-capable" content="yes"/>
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"/>
+  <meta name="apple-mobile-web-app-title" content="MedTrack"/>
+  <title>MedTrack</title>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+    html, body, #root { margin: 0; padding: 0; min-height: 100%; background: #0f1623; }
+    body {
+      padding-top: env(safe-area-inset-top);
+      padding-bottom: env(safe-area-inset-bottom);
+      color: #e8edf4;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      -webkit-font-smoothing: antialiased;
+      overscroll-behavior: none;
+    }
+    input, select, textarea { font-size: 16px !important; }
+    button { -webkit-appearance: none; appearance: none; font-family: inherit; }
+    input, select { -webkit-appearance: none; appearance: none; }
+  </style>
+</head>
+<body>
+  <div id="root"></div>
+  <script crossorigin src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
+  <script crossorigin src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
+  <script crossorigin src="https://cdnjs.cloudflare.com/ajax/libs/recharts/2.12.2/Recharts.min.js"></script>
+  <script crossorigin src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.5/babel.min.js"></script>
+  <script type="text/babel" data-presets="react">
+    const { useState, useEffect, useCallback } = React;
+    const { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer,
+            ComposedChart, Area, Line, LineChart } = Recharts;
+
+// ── Palette ──────────────────────────────────────────────────────────────────
+const C = {
+  bg: "#0f1623", surface: "#1a2235", card: "#1e2a40", border: "#2a3850",
+  mint: "#4ecdc4", mintDim: "#2a6b66", amber: "#f7b731", rose: "#e05c6a",
+  slate: "#8898aa", text: "#e8edf4", textDim: "#6b7fa0", purple: "#a29bfe",
+};
+
+// ── Responsive hook ──────────────────────────────────────────────────────────
+function usePhone() {
+  const [phone, setPhone] = useState(() => window.innerWidth < 600);
+  useEffect(() => {
+    const h = () => setPhone(window.innerWidth < 600);
+    window.addEventListener("resize", h);
+    return () => window.removeEventListener("resize", h);
+  }, []);
+  return phone;
+}
+
+// ── Helpers ───────────────────────────────────────────────────────────────────
+const now = () => new Date();
+const todayStr = () => now().toISOString().slice(0, 10);
+const pad = (n) => String(n).padStart(2, "0");
+const fmtTime = (h, m) => `${pad(h)}:${pad(m)}`;
+const parseTime = (s) => { const [h, m] = s.split(":").map(Number); return { h, m }; };
+
+function timeUntil(timeStr) {
+  const { h, m } = parseTime(timeStr);
+  const n = now(); const due = new Date(n); due.setHours(h, m, 0, 0);
+  let diff = due - n; if (diff < 0) diff += 86400000;
+  const hh = Math.floor(diff / 3600000); const mm = Math.floor((diff % 3600000) / 60000);
+  return { diff, label: diff < 60000 ? "Now" : `${hh}h ${mm}m` };
+}
+function isDue(timeStr, windowMin = 30) {
+  const { diff } = timeUntil(timeStr);
+  return diff <= windowMin * 60000 || diff >= (24 * 60 - windowMin) * 60000;
+}
+
+const PHQ9_QUESTIONS = [
+  "Little interest or pleasure in doing things",
+  "Feeling down, depressed, or hopeless",
+  "Trouble falling or staying asleep, or sleeping too much",
+  "Feeling tired or having little energy",
+  "Poor appetite or overeating",
+  "Feeling bad about yourself—or that you are a failure or have let yourself down",
+  "Trouble concentrating on things, such as reading or watching television",
+  "Moving or speaking so slowly that other people could have noticed. Or being so fidgety or restless",
+  "Thoughts that you would be better off dead, or thoughts of hurting yourself",
+];
+const PHQ9_OPTS = ["Not at all", "Several days", "More than half the days", "Nearly every day"];
+
+function phqSeverity(score) {
+  if (score <= 4) return { label: "Minimal", color: C.mint };
+  if (score <= 9) return { label: "Mild", color: "#a8d8a8" };
+  if (score <= 14) return { label: "Moderate", color: C.amber };
+  if (score <= 19) return { label: "Moderately Severe", color: "#f0905a" };
+  return { label: "Severe", color: C.rose };
+}
+function painColor(r) {
+  if (r <= 3) return C.mint;
+  if (r <= 6) return C.amber;
+  if (r <= 8) return "#f0905a";
+  return C.rose;
+}
+
+function load(key, def) {
+  try { const v = localStorage.getItem(key); return v ? JSON.parse(v) : def; } catch { return def; }
+}
+function save(key, val) { try { localStorage.setItem(key, JSON.stringify(val)); } catch {} }
+
+// ── Main App ──────────────────────────────────────────────────────────────────
+function App() {
+  const phone = usePhone();
+  const [tab, setTab] = useState("dashboard");
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [meds, setMeds] = useState(() => load("meds", []));
+  const [logs, setLogs] = useState(() => load("logs", {}));
+  const [checkins, setCheckins] = useState(() => load("checkins", {}));
+  const [emergency, setEmergency] = useState(() => load("emergency", []));
+  const [painLogs, setPainLogs] = useState(() => load("painLogs", {}));
+  const [breakthroughPain, setBreakthroughPain] = useState(() => load("breakthroughPain", []));
+  const [ticker, setTicker] = useState(0);
+
+  useEffect(() => { save("meds", meds); }, [meds]);
+  useEffect(() => { save("logs", logs); }, [logs]);
+  useEffect(() => { save("checkins", checkins); }, [checkins]);
+  useEffect(() => { save("emergency", emergency); }, [emergency]);
+  useEffect(() => { save("painLogs", painLogs); }, [painLogs]);
+  useEffect(() => { save("breakthroughPain", breakthroughPain); }, [breakthroughPain]);
+  useEffect(() => { const id = setInterval(() => setTicker(t => t + 1), 30000); return () => clearInterval(id); }, []);
+
+  const logDose = (medId, time, status) => {
+    const d = todayStr();
+    setLogs(prev => ({ ...prev, [d]: { ...(prev[d] || {}), [`${medId}_${time}`]: status } }));
+  };
+  const getDoseStatus = (medId, time) => logs[todayStr()]?.[`${medId}_${time}`] || null;
+
+  const tabs = [
+    { id: "dashboard", label: "Dashboard", icon: "🏠" },
+    { id: "medications", label: "Medications", icon: "💊" },
+    { id: "pain", label: "Pain Tracker", icon: "🩺" },
+    { id: "checkin", label: "Daily Check-in", icon: "🧠" },
+    { id: "trends", label: "Trends", icon: "📈" },
+  ];
+
+  const goTo = (id) => { setTab(id); setMenuOpen(false); };
+
+  const p = phone; // shorthand
+
+  return (
+    <div style={{ minHeight: "100vh", background: C.bg, color: C.text, fontFamily: "'Segoe UI', system-ui, sans-serif", fontSize: p ? 15 : 16 }}>
+
+      {/* ── Header ── */}
+      <div style={{ background: C.surface, borderBottom: `1px solid ${C.border}`, padding: `0 ${p ? 14 : 20}px`, position: "sticky", top: 0, zIndex: 100 }}>
+        <div style={{ maxWidth: 900, margin: "0 auto", display: "flex", alignItems: "center", height: p ? 48 : 50 }}>
+          <button
+            onClick={() => setMenuOpen(o => !o)}
+            aria-label="Menu"
+            style={{ background: "transparent", border: "none", borderRadius: 8, padding: "8px 6px", cursor: "pointer", display: "flex", flexDirection: "column", gap: 5, alignItems: "center", justifyContent: "center" }}
+          >
+            <span style={{ display: "block", width: 22, height: 2, background: menuOpen ? C.mint : C.text, borderRadius: 2, transition: "all 0.22s", transform: menuOpen ? "rotate(45deg) translate(5px,5px)" : "none" }} />
+            <span style={{ display: "block", width: 22, height: 2, background: menuOpen ? C.mint : C.text, borderRadius: 2, transition: "all 0.22s", opacity: menuOpen ? 0 : 1 }} />
+            <span style={{ display: "block", width: 22, height: 2, background: menuOpen ? C.mint : C.text, borderRadius: 2, transition: "all 0.22s", transform: menuOpen ? "rotate(-45deg) translate(5px,-5px)" : "none" }} />
+          </button>
+          {/* Show current tab name next to burger on mobile */}
+          {p && (
+            <span style={{ marginLeft: 12, fontWeight: 600, fontSize: 15, color: C.text }}>
+              {tabs.find(t => t.id === tab)?.icon} {tabs.find(t => t.id === tab)?.label}
+            </span>
+          )}
+        </div>
+      </div>
+
+      {/* ── Slide-down menu ── */}
+      {menuOpen && (
+        <div style={{ background: C.surface, borderBottom: `1px solid ${C.border}`, position: "sticky", top: p ? 48 : 50, zIndex: 99 }}>
+          <div style={{ maxWidth: 900, margin: "0 auto", padding: `8px ${p ? 12 : 20}px 10px` }}>
+            {tabs.map(t => (
+              <button key={t.id} onClick={() => goTo(t.id)} style={{
+                display: "flex", alignItems: "center", gap: 12, width: "100%",
+                padding: p ? "13px 14px" : "11px 16px",
+                background: tab === t.id ? C.mint + "18" : "transparent",
+                border: `1px solid ${tab === t.id ? C.mint + "44" : "transparent"}`,
+                borderRadius: 10, cursor: "pointer", marginBottom: 4, textAlign: "left",
+                color: tab === t.id ? C.mint : C.text,
+                fontSize: p ? 16 : 15,
+                fontWeight: tab === t.id ? 700 : 400, transition: "all 0.15s"
+              }}>
+                <span style={{ fontSize: p ? 22 : 20 }}>{t.icon}</span>
+                <span>{t.label}</span>
+                {tab === t.id && <span style={{ marginLeft: "auto", fontSize: 11, color: C.mint }}>● current</span>}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* ── Page content ── */}
+      <div style={{ maxWidth: 900, margin: "0 auto", padding: `${p ? 16 : 24}px ${p ? 12 : 20}px 80px` }}>
+        {tab === "dashboard" && <Dashboard phone={p} meds={meds} logs={logs} logDose={logDose} getDoseStatus={getDoseStatus} emergency={emergency} setEmergency={setEmergency} checkins={checkins} painLogs={painLogs} ticker={ticker} />}
+        {tab === "medications" && <Medications phone={p} meds={meds} setMeds={setMeds} />}
+        {tab === "pain" && <PainTracker phone={p} painLogs={painLogs} setPainLogs={setPainLogs} breakthroughPain={breakthroughPain} setBreakthroughPain={setBreakthroughPain} meds={meds} />}
+        {tab === "checkin" && <Checkin phone={p} checkins={checkins} setCheckins={setCheckins} />}
+        {tab === "trends" && <Trends phone={p} meds={meds} logs={logs} checkins={checkins} emergency={emergency} painLogs={painLogs} breakthroughPain={breakthroughPain} />}
+      </div>
+    </div>
+  );
+}
+
+// ── Dashboard ─────────────────────────────────────────────────────────────────
+function Dashboard({ phone: p, meds, logs, logDose, getDoseStatus, emergency, setEmergency, checkins, painLogs }) {
+  const today = todayStr();
+  const todayCheckin = checkins[today];
+  const allDoses = meds.flatMap(m => m.times.map(t => ({ med: m, time: t })));
+  const dueSoon = allDoses.filter(d => isDue(d.time));
+  const totalDoses = allDoses.length;
+  const takenToday = Object.values(logs[today] || {}).filter(v => v === "taken").length;
+  const todayPain = painLogs[today] || [];
+  const avgPain = todayPain.length ? (todayPain.reduce((s, x) => s + x.rating, 0) / todayPain.length).toFixed(1) : null;
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: p ? 16 : 20 }}>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(2, 1fr)", gap: p ? 8 : 12 }}>
+        <StatCard phone={p} label="Doses Today" value={`${takenToday}/${totalDoses}`} color={C.mint} icon="✅" />
+        <StatCard phone={p} label="Due Soon" value={dueSoon.length} color={dueSoon.length > 0 ? C.amber : C.slate} icon="⏰" />
+        <StatCard phone={p} label="Avg Pain" value={avgPain !== null ? `${avgPain}/10` : "Not logged"} color={avgPain !== null ? painColor(parseFloat(avgPain)) : C.slate} icon="🩺" />
+        <StatCard phone={p} label="PHQ-9" value={todayCheckin ? `${todayCheckin.total} — ${phqSeverity(todayCheckin.total).label}` : "Not done"} color={todayCheckin ? phqSeverity(todayCheckin.total).color : C.slate} icon="🧠" />
+      </div>
+
+      <Section title="Today's Schedule">
+        {meds.length === 0 ? <EmptyState msg="No medications added yet. Go to Medications to add some." /> : (
+          <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+            {meds.flatMap(med => med.times.map(time => {
+              const status = getDoseStatus(med.id, time);
+              const due = isDue(time);
+              const { label: tLabel } = timeUntil(time);
+              return <DoseCard phone={p} key={`${med.id}_${time}`} med={med} time={time} status={status} due={due} timeLabel={tLabel}
+                onTaken={() => logDose(med.id, time, "taken")} onMissed={() => logDose(med.id, time, "missed")} />;
+            })).sort((a, b) => a.props.time.localeCompare(b.props.time))}
+          </div>
+        )}
+      </Section>
+
+      <EmergencyDoses phone={p} emergency={emergency} setEmergency={setEmergency} meds={meds} />
+    </div>
+  );
+}
+
+function StatCard({ phone: p, label, value, color, icon }) {
+  return (
+    <div style={{ background: C.card, border: `1px solid ${C.border}`, borderRadius: p ? 10 : 12, padding: p ? "12px 12px" : 16 }}>
+      <div style={{ fontSize: p ? 18 : 20, marginBottom: 4 }}>{icon}</div>
+      <div style={{ fontSize: p ? 16 : 20, fontWeight: 700, color, lineHeight: 1.2 }}>{value}</div>
+      <div style={{ fontSize: p ? 11 : 12, color: C.textDim, marginTop: 3 }}>{label}</div>
+    </div>
+  );
+}
+
+function DoseCard({ phone: p, med, time, status, due, timeLabel, onTaken, onMissed }) {
+  return (
+    <div style={{
+      background: C.card,
+      border: `1px solid ${status === "taken" ? C.mintDim : status === "missed" ? "#5a2030" : due ? C.amber + "55" : C.border}`,
+      borderRadius: 10, padding: p ? "11px 12px" : "14px 16px",
+      display: "flex", alignItems: p ? "flex-start" : "center",
+      flexDirection: p ? "column" : "row",
+      gap: p ? 8 : 12,
+      boxShadow: due && !status ? `0 0 16px ${C.amber}22` : "none", transition: "all 0.2s"
+    }}>
+      <div style={{ display: "flex", alignItems: "center", gap: 10, width: "100%" }}>
+        <div style={{ width: 9, height: 9, borderRadius: "50%", background: med.color || C.mint, flexShrink: 0 }} />
+        <div style={{ flex: 1 }}>
+          <div style={{ fontWeight: 600, fontSize: p ? 14 : 15 }}>{med.name}</div>
+          <div style={{ fontSize: 12, color: C.textDim }}>{med.dosage} · {time}
+            {due && !status && <span style={{ color: C.amber }}> · Due {timeLabel}</span>}
+          </div>
+        </div>
+        {status && (
+          <div style={{ fontSize: 12, fontWeight: 600, color: status === "taken" ? C.mint : C.rose, padding: "3px 10px", borderRadius: 20, background: status === "taken" ? C.mintDim + "44" : "#5a203044", whiteSpace: "nowrap" }}>
+            {status === "taken" ? "✓ Taken" : "✗ Missed"}
+          </div>
+        )}
+      </div>
+      {!status && (
+        <div style={{ display: "flex", gap: 8, width: p ? "100%" : "auto" }}>
+          <Btn onClick={onTaken} color={C.mint} bg={C.mintDim + "44"} full={p}>Taken</Btn>
+          <Btn onClick={onMissed} color={C.rose} bg="#5a203044" full={p}>Missed</Btn>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function EmergencyDoses({ phone: p, emergency, setEmergency, meds }) {
+  const [show, setShow] = useState(false);
+  const blank = { medId: "", note: "", time: fmtTime(now().getHours(), now().getMinutes()) };
+  const [form, setForm] = useState(blank);
+  const add = () => {
+    if (!form.medId) return;
+    const med = meds.find(m => m.id === form.medId);
+    setEmergency(prev => [...prev, { id: Date.now(), medName: med.name, medDosage: med.dosage, note: form.note, time: form.time, date: todayStr(), ts: Date.now() }]);
+    setShow(false); setForm(blank);
+  };
+  const todayEm = emergency.filter(e => e.date === todayStr());
+  return (
+    <Section title="Emergency Doses" action={<Btn onClick={() => setShow(!show)} color={C.amber} bg={C.amber + "22"}>+ Add Emergency</Btn>}>
+      {show && (
+        <div style={{ background: C.surface, border: `1px solid ${C.amber}55`, borderRadius: 10, padding: p ? 12 : 16, marginBottom: 12 }}>
+          <div style={{ fontWeight: 600, color: C.amber, marginBottom: 10 }}>⚠️ Log Emergency Dose</div>
+          <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+            <select value={form.medId} onChange={e => setForm(f => ({ ...f, medId: e.target.value }))} style={selectStyle}>
+              <option value="">Select medication...</option>
+              {meds.map(m => <option key={m.id} value={m.id}>{m.name} — {m.dosage}</option>)}
+            </select>
+            <input type="time" value={form.time} onChange={e => setForm(f => ({ ...f, time: e.target.value }))} style={inputStyle} />
+            <input placeholder="Reason / note (optional)" value={form.note} onChange={e => setForm(f => ({ ...f, note: e.target.value }))} style={inputStyle} />
+            <div style={{ display: "flex", gap: 8 }}>
+              <Btn onClick={add} color={C.amber} bg={C.amber + "33"} full={p}>Log Dose</Btn>
+              <Btn onClick={() => setShow(false)} color={C.slate} bg={C.border} full={p}>Cancel</Btn>
+            </div>
+          </div>
+        </div>
+      )}
+      {todayEm.length === 0
+        ? <div style={{ color: C.textDim, fontSize: 13, padding: "8px 0" }}>No emergency doses today.</div>
+        : <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+          {todayEm.map(e => (
+            <div key={e.id} style={{ background: C.card, border: `1px solid ${C.amber}33`, borderRadius: 8, padding: "10px 14px" }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 6 }}>
+                <div>
+                  <span style={{ fontWeight: 600 }}>{e.medName}</span>
+                  <span style={{ color: C.textDim, fontSize: 12 }}> · {e.medDosage} · {e.time}</span>
+                </div>
+                <span style={{ fontSize: 11, color: C.amber, background: C.amber + "22", padding: "2px 8px", borderRadius: 10 }}>Emergency</span>
+              </div>
+              {e.note && <div style={{ fontSize: 12, color: C.amber, marginTop: 4 }}>{e.note}</div>}
+            </div>
+          ))}
+        </div>}
+    </Section>
+  );
+}
+
+// ── Pain Tracker ──────────────────────────────────────────────────────────────
+const PAIN_SLOTS = ["12am–8am", "8am–4pm", "4pm–12am"];
+
+function PainTracker({ phone: p, painLogs, setPainLogs, breakthroughPain, setBreakthroughPain, meds }) {
+  const today = todayStr();
+  const todayLogs = painLogs[today] || [];
+  const [editing, setEditing] = useState(null);
+  const [tempRating, setTempRating] = useState(5);
+  const [tempNote, setTempNote] = useState("");
+  const [showBT, setShowBT] = useState(false);
+  const blankBT = { location: "", rating: 5, duration: "", triggers: "", note: "", time: fmtTime(now().getHours(), now().getMinutes()) };
+  const [btForm, setBtForm] = useState(blankBT);
+
+  const getSlotEntry = (slot) => todayLogs.find(l => l.slot === slot);
+  const saveSlot = (slotIdx) => {
+    const slot = PAIN_SLOTS[slotIdx];
+    const existing = todayLogs.filter(l => l.slot !== slot);
+    setPainLogs(prev => ({ ...prev, [today]: [...existing, { slot, rating: tempRating, note: tempNote, ts: Date.now() }] }));
+    setEditing(null); setTempNote("");
+  };
+  const addBreakthrough = () => {
+    setBreakthroughPain(prev => [...prev, { ...btForm, id: Date.now(), date: today, ts: Date.now() }]);
+    setShowBT(false); setBtForm(blankBT);
+  };
+  const todayBT = breakthroughPain.filter(b => b.date === today);
+  const ratingNums = [0,1,2,3,4,5,6,7,8,9,10];
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: p ? 16 : 20 }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+        <h2 style={{ margin: 0, fontSize: p ? 18 : 20, fontWeight: 700 }}>Pain Tracker</h2>
+        <span style={{ fontSize: 12, color: C.textDim }}>{today}</span>
+      </div>
+
+      <Section title="8-Hour Pain Ratings">
+        <div style={{ background: C.surface, borderRadius: 10, padding: "10px 14px", fontSize: 12, color: C.textDim, borderLeft: `3px solid ${C.purple}`, marginBottom: 12 }}>
+          Rate your pain 0–10 for each 8-hour window.
+        </div>
+        <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+          {PAIN_SLOTS.map((slot, idx) => {
+            const entry = getSlotEntry(slot);
+            const isEditing = editing === idx;
+            return (
+              <div key={slot} style={{ background: C.card, border: `1px solid ${entry ? painColor(entry.rating) + "66" : C.border}`, borderRadius: 12, padding: p ? "12px 12px" : 16 }}>
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+                  <div>
+                    <div style={{ fontWeight: 600, fontSize: p ? 13 : 14 }}>{slot}</div>
+                    {entry && !isEditing && (
+                      <div style={{ fontSize: 12, color: C.textDim, marginTop: 2 }}>
+                        Pain: <span style={{ color: painColor(entry.rating), fontWeight: 700 }}>{entry.rating}/10</span>
+                        {entry.note && <span> · {entry.note}</span>}
+                      </div>
+                    )}
+                  </div>
+                  <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                    {entry && !isEditing && <PainDot rating={entry.rating} size={p ? 30 : 36} />}
+                    {!isEditing && (
+                      <Btn onClick={() => { setEditing(idx); setTempRating(entry?.rating || 5); setTempNote(entry?.note || ""); }}
+                        color={entry ? C.slate : C.mint} bg={entry ? C.border : C.mintDim + "44"}>
+                        {entry ? "Edit" : "Rate"}
+                      </Btn>
+                    )}
+                  </div>
+                </div>
+                {isEditing && (
+                  <div style={{ marginTop: 14 }}>
+                    <div style={{ fontSize: 13, color: C.textDim, marginBottom: 8 }}>Pain level: <span style={{ color: painColor(tempRating), fontWeight: 700 }}>{tempRating}/10</span></div>
+                    <div style={{ display: "flex", gap: p ? 4 : 6, flexWrap: "wrap", marginBottom: 12 }}>
+                      {ratingNums.map(v => (
+                        <button key={v} onClick={() => setTempRating(v)} style={{
+                          width: p ? 34 : 38, height: p ? 34 : 38, borderRadius: 8,
+                          border: `2px solid ${tempRating === v ? painColor(v) : C.border}`,
+                          background: tempRating === v ? painColor(v) + "33" : C.surface,
+                          color: tempRating === v ? painColor(v) : C.textDim,
+                          cursor: "pointer", fontWeight: tempRating === v ? 700 : 400, fontSize: p ? 13 : 14, transition: "all 0.12s"
+                        }}>{v}</button>
+                      ))}
+                    </div>
+                    <PainScaleBar rating={tempRating} />
+                    <input placeholder="Notes (optional)" value={tempNote} onChange={e => setTempNote(e.target.value)} style={{ ...inputStyle, margin: "12px 0" }} />
+                    <div style={{ display: "flex", gap: 8 }}>
+                      <Btn onClick={() => saveSlot(idx)} color={painColor(tempRating)} bg={painColor(tempRating) + "33"} full={p}>Save</Btn>
+                      <Btn onClick={() => setEditing(null)} color={C.slate} bg={C.border} full={p}>Cancel</Btn>
+                    </div>
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      </Section>
+
+      <Section title="Breakthrough Pain" action={<Btn onClick={() => setShowBT(!showBT)} color={C.rose} bg={C.rose + "22"}>+ Log</Btn>}>
+        {showBT && (
+          <div style={{ background: C.surface, border: `1px solid ${C.rose}55`, borderRadius: 12, padding: p ? 14 : 18, marginBottom: 14 }}>
+            <div style={{ fontWeight: 700, color: C.rose, marginBottom: 12, fontSize: p ? 14 : 15 }}>🚨 Breakthrough Pain Episode</div>
+            <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+              <div style={{ display: "grid", gridTemplateColumns: p ? "1fr" : "1fr 1fr", gap: 10 }}>
+                <input placeholder="Pain location (e.g. lower back)" value={btForm.location} onChange={e => setBtForm(f => ({ ...f, location: e.target.value }))} style={inputStyle} />
+                <input type="time" value={btForm.time} onChange={e => setBtForm(f => ({ ...f, time: e.target.value }))} style={inputStyle} />
+              </div>
+              <div>
+                <div style={{ fontSize: 13, color: C.textDim, marginBottom: 8 }}>Intensity: <span style={{ color: painColor(btForm.rating), fontWeight: 700 }}>{btForm.rating}/10</span></div>
+                <div style={{ display: "flex", gap: p ? 4 : 5, flexWrap: "wrap" }}>
+                  {ratingNums.map(v => (
+                    <button key={v} onClick={() => setBtForm(f => ({ ...f, rating: v }))} style={{
+                      width: p ? 34 : 36, height: p ? 34 : 36, borderRadius: 8,
+                      border: `2px solid ${btForm.rating === v ? painColor(v) : C.border}`,
+                      background: btForm.rating === v ? painColor(v) + "33" : C.card,
+                      color: btForm.rating === v ? painColor(v) : C.textDim,
+                      cursor: "pointer", fontWeight: btForm.rating === v ? 700 : 400, fontSize: p ? 13 : 14, transition: "all 0.12s"
+                    }}>{v}</button>
+                  ))}
+                </div>
+              </div>
+              <div style={{ display: "grid", gridTemplateColumns: p ? "1fr" : "1fr 1fr", gap: 10 }}>
+                <input placeholder="Duration (e.g. 45 min)" value={btForm.duration} onChange={e => setBtForm(f => ({ ...f, duration: e.target.value }))} style={inputStyle} />
+                <input placeholder="Triggers (e.g. movement)" value={btForm.triggers} onChange={e => setBtForm(f => ({ ...f, triggers: e.target.value }))} style={inputStyle} />
+              </div>
+              <input placeholder="Additional notes" value={btForm.note} onChange={e => setBtForm(f => ({ ...f, note: e.target.value }))} style={inputStyle} />
+              <div style={{ display: "flex", gap: 8 }}>
+                <Btn onClick={addBreakthrough} color={C.rose} bg={C.rose + "33"} full={p}>Log Episode</Btn>
+                <Btn onClick={() => setShowBT(false)} color={C.slate} bg={C.border} full={p}>Cancel</Btn>
+              </div>
+            </div>
+          </div>
+        )}
+        {todayBT.length === 0
+          ? <div style={{ color: C.textDim, fontSize: 13, padding: "8px 0" }}>No breakthrough episodes today.</div>
+          : <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+            {todayBT.map(b => (
+              <div key={b.id} style={{ background: C.card, border: `1px solid ${C.rose}44`, borderRadius: 10, padding: p ? "10px 12px" : "12px 16px" }}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 8 }}>
+                  <div>
+                    <span style={{ fontWeight: 700, color: C.rose }}>🚨 {b.time}</span>
+                    {b.location && <span style={{ color: C.textDim, fontSize: 13 }}> · {b.location}</span>}
+                    <div style={{ marginTop: 4 }}>
+                      <span style={{ color: painColor(b.rating), fontWeight: 700, fontSize: p ? 16 : 18 }}>{b.rating}</span>
+                      <span style={{ color: C.textDim, fontSize: 12 }}>/10</span>
+                    </div>
+                  </div>
+                  <div style={{ fontSize: 11, color: C.rose, background: C.rose + "22", padding: "3px 10px", borderRadius: 10, whiteSpace: "nowrap" }}>Breakthrough</div>
+                </div>
+                <div style={{ marginTop: 8, display: "flex", gap: 12, flexWrap: "wrap", fontSize: 12, color: C.textDim }}>
+                  {b.duration && <span>⏱ {b.duration}</span>}
+                  {b.triggers && <span>⚡ {b.triggers}</span>}
+                  {b.note && <span>📝 {b.note}</span>}
+                </div>
+              </div>
+            ))}
+          </div>}
+      </Section>
+    </div>
+  );
+}
+
+function PainDot({ rating, size = 32 }) {
+  const color = painColor(rating);
+  return (
+    <div style={{ width: size, height: size, borderRadius: "50%", background: color + "33", border: `2px solid ${color}`, display: "flex", alignItems: "center", justifyContent: "center", fontWeight: 800, fontSize: size * 0.38, color, flexShrink: 0 }}>
+      {rating}
+    </div>
+  );
+}
+
+function PainScaleBar({ rating }) {
+  return (
+    <div>
+      <div style={{ height: 10, background: C.border, borderRadius: 5, overflow: "hidden" }}>
+        <div style={{ height: "100%", width: `${(rating / 10) * 100}%`, background: `linear-gradient(to right,${C.mint},${C.amber},${C.rose})`, borderRadius: 5, transition: "width 0.2s" }} />
+      </div>
+      <div style={{ display: "flex", justifyContent: "space-between", marginTop: 4 }}>
+        {["None","Mild","Moderate","Severe","Extreme"].map(l => <span key={l} style={{ fontSize: 10, color: C.textDim }}>{l}</span>)}
+      </div>
+    </div>
+  );
+}
+
+// ── Medications ───────────────────────────────────────────────────────────────
+const MED_COLORS = ["#4ecdc4","#f7b731","#e05c6a","#a29bfe","#fd79a8","#55efc4","#fdcb6e"];
+
+function Medications({ phone: p, meds, setMeds }) {
+  const [showForm, setShowForm] = useState(false);
+  const [editId, setEditId] = useState(null);
+  const blank = { name: "", dosage: "", times: [""], instructions: "", color: MED_COLORS[0] };
+  const [form, setForm] = useState(blank);
+
+  const saveMed = () => {
+    if (!form.name || !form.dosage) return;
+    const times = form.times.filter(Boolean);
+    if (editId) { setMeds(prev => prev.map(m => m.id === editId ? { ...m, ...form, times } : m)); setEditId(null); }
+    else setMeds(prev => [...prev, { ...form, times, id: Date.now() }]);
+    setForm(blank); setShowForm(false);
+  };
+  const del = (id) => setMeds(prev => prev.filter(m => m.id !== id));
+  const startEdit = (med) => { setForm({ name: med.name, dosage: med.dosage, times: med.times, instructions: med.instructions || "", color: med.color || MED_COLORS[0] }); setEditId(med.id); setShowForm(true); };
+  const addTime = () => setForm(f => ({ ...f, times: [...f.times, ""] }));
+  const removeTime = (i) => setForm(f => ({ ...f, times: f.times.filter((_, idx) => idx !== i) }));
+  const setTime = (i, v) => setForm(f => ({ ...f, times: f.times.map((t, idx) => idx === i ? v : t) }));
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: p ? 14 : 16 }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+        <h2 style={{ margin: 0, fontSize: p ? 18 : 20, fontWeight: 700 }}>My Medications</h2>
+        <Btn onClick={() => { setShowForm(!showForm); setEditId(null); setForm(blank); }} color={C.mint} bg={C.mintDim + "44"}>+ Add</Btn>
+      </div>
+      {showForm && (
+        <div style={{ background: C.surface, border: `1px solid ${C.mint}44`, borderRadius: 12, padding: p ? 14 : 20 }}>
+          <h3 style={{ margin: "0 0 14px", color: C.mint, fontSize: p ? 15 : 16 }}>{editId ? "Edit Medication" : "New Medication"}</h3>
+          <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+            <input placeholder="Medication name *" value={form.name} onChange={e => setForm(f => ({ ...f, name: e.target.value }))} style={inputStyle} />
+            <input placeholder="Dosage (e.g. 10mg) *" value={form.dosage} onChange={e => setForm(f => ({ ...f, dosage: e.target.value }))} style={inputStyle} />
+            <input placeholder="Special instructions (optional)" value={form.instructions} onChange={e => setForm(f => ({ ...f, instructions: e.target.value }))} style={inputStyle} />
+          </div>
+          <div style={{ marginTop: 14 }}>
+            <div style={{ fontSize: 13, color: C.textDim, marginBottom: 8 }}>Dose times</div>
+            {form.times.map((t, i) => (
+              <div key={i} style={{ display: "flex", gap: 8, marginBottom: 8 }}>
+                <input type="time" value={t} onChange={e => setTime(i, e.target.value)} style={{ ...inputStyle, width: "auto", flex: 1 }} />
+                {form.times.length > 1 && <Btn onClick={() => removeTime(i)} color={C.rose} bg="#5a203033">✕</Btn>}
+              </div>
+            ))}
+            <Btn onClick={addTime} color={C.slate} bg={C.border}>+ Add time</Btn>
+          </div>
+          <div style={{ marginTop: 14 }}>
+            <div style={{ fontSize: 13, color: C.textDim, marginBottom: 8 }}>Color</div>
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+              {MED_COLORS.map(c => <div key={c} onClick={() => setForm(f => ({ ...f, color: c }))} style={{ width: p ? 28 : 24, height: p ? 28 : 24, borderRadius: "50%", background: c, cursor: "pointer", border: form.color === c ? `2px solid ${C.text}` : "2px solid transparent" }} />)}
+            </div>
+          </div>
+          <div style={{ display: "flex", gap: 8, marginTop: 14 }}>
+            <Btn onClick={saveMed} color={C.mint} bg={C.mintDim + "44"} full={p}>{editId ? "Save" : "Add Medication"}</Btn>
+            <Btn onClick={() => { setShowForm(false); setEditId(null); }} color={C.slate} bg={C.border} full={p}>Cancel</Btn>
+          </div>
+        </div>
+      )}
+      {meds.length === 0 ? <EmptyState msg="No medications yet. Add your first medication above." /> : (
+        <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+          {meds.map(med => (
+            <div key={med.id} style={{ background: C.card, border: `1px solid ${C.border}`, borderRadius: 12, padding: p ? "12px 12px" : 16, display: "flex", alignItems: "flex-start", gap: 12 }}>
+              <div style={{ width: 11, height: 11, borderRadius: "50%", background: med.color || C.mint, marginTop: 4, flexShrink: 0 }} />
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <div style={{ fontWeight: 700, fontSize: p ? 14 : 16 }}>{med.name}</div>
+                <div style={{ color: C.textDim, fontSize: p ? 12 : 13 }}>{med.dosage}</div>
+                {med.instructions && <div style={{ color: C.amber, fontSize: 12, marginTop: 3 }}>ℹ {med.instructions}</div>}
+                <div style={{ marginTop: 8, display: "flex", gap: 6, flexWrap: "wrap" }}>
+                  {med.times.map(t => <span key={t} style={{ background: C.surface, border: `1px solid ${C.border}`, borderRadius: 20, padding: "2px 10px", fontSize: 11, color: C.mint }}>⏰ {t}</span>)}
+                </div>
+              </div>
+              <div style={{ display: "flex", flexDirection: p ? "column" : "row", gap: 6 }}>
+                <Btn onClick={() => startEdit(med)} color={C.slate} bg={C.border}>Edit</Btn>
+                <Btn onClick={() => del(med.id)} color={C.rose} bg="#5a203033">Delete</Btn>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ── Daily Check-in ────────────────────────────────────────────────────────────
+function Checkin({ phone: p, checkins, setCheckins }) {
+  const today = todayStr();
+  const existing = checkins[today];
+  const [answers, setAnswers] = useState(existing?.answers || Array(9).fill(null));
+  const [worked, setWorked] = useState(existing?.worked ?? null);
+  const [submitted, setSubmitted] = useState(!!existing);
+
+  const total = answers.reduce((s, a) => s + (a ?? 0), 0);
+  const allAnswered = answers.every(a => a !== null) && worked !== null;
+  const submit = () => { setCheckins(prev => ({ ...prev, [today]: { answers, worked, total, date: today, ts: Date.now() } })); setSubmitted(true); };
+  const sev = phqSeverity(total);
+
+  if (submitted && existing) {
+    const esev = phqSeverity(existing.total);
+    return (
+      <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+        <div style={{ background: C.card, border: `1px solid ${C.border}`, borderRadius: 12, padding: p ? 18 : 24, textAlign: "center" }}>
+          <div style={{ fontSize: p ? 42 : 48, fontWeight: 800, color: esev.color }}>{existing.total}</div>
+          <div style={{ fontSize: p ? 17 : 20, fontWeight: 600, color: esev.color, marginBottom: 8 }}>{esev.label} Depression</div>
+          <div style={{ color: C.textDim, fontSize: 13 }}>PHQ-9 · {existing.worked === true ? "✅ Worked" : existing.worked === false ? "❌ Couldn't work" : "↔ N/A"}</div>
+          <button onClick={() => { setSubmitted(false); setAnswers(Array(9).fill(null)); setWorked(null); }} style={{ marginTop: 14, background: C.border, border: "none", color: C.text, padding: "8px 20px", borderRadius: 8, cursor: "pointer", fontSize: 13 }}>Redo Check-in</button>
+        </div>
+        <div style={{ background: C.card, border: `1px solid ${C.border}`, borderRadius: 12, padding: p ? 14 : 16 }}>
+          <div style={{ fontWeight: 700, marginBottom: 12 }}>Response Breakdown</div>
+          {PHQ9_QUESTIONS.map((q, i) => (
+            <div key={i} style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 8 }}>
+              <div style={{ width: 18, height: 18, borderRadius: "50%", background: C.mint, color: C.bg, fontSize: 9, fontWeight: 700, display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>{i + 1}</div>
+              <div style={{ flex: 1, fontSize: p ? 11 : 12, color: C.textDim, lineHeight: 1.3 }}>{q.slice(0, p ? 40 : 52)}…</div>
+              <div style={{ width: 60, height: 7, background: C.border, borderRadius: 4, overflow: "hidden", flexShrink: 0 }}>
+                <div style={{ height: "100%", width: `${(existing.answers[i] / 3) * 100}%`, background: existing.answers[i] >= 2 ? C.rose : existing.answers[i] >= 1 ? C.amber : C.mint }} />
+              </div>
+              <div style={{ fontSize: 11, color: C.text, width: 10 }}>{existing.answers[i]}</div>
+            </div>
+          ))}
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: p ? 12 : 16 }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+        <h2 style={{ margin: 0, fontSize: p ? 18 : 20, fontWeight: 700 }}>Daily Check-in</h2>
+        <span style={{ fontSize: 12, color: C.textDim }}>{today}</span>
+      </div>
+      <div style={{ background: C.surface, borderRadius: 10, padding: "10px 14px", fontSize: 13, color: C.textDim, borderLeft: `3px solid ${C.mint}` }}>
+        Over the last 2 weeks, how often have you been bothered by these problems?
+      </div>
+      {PHQ9_QUESTIONS.map((q, i) => (
+        <div key={i} style={{ background: C.card, border: `1px solid ${answers[i] !== null ? C.mintDim : C.border}`, borderRadius: 10, padding: p ? "12px 12px" : 16 }}>
+          <div style={{ fontSize: p ? 13 : 14, marginBottom: 10, lineHeight: 1.5 }}>
+            <span style={{ color: C.mint, fontWeight: 700, marginRight: 6 }}>{i + 1}.</span>{q}
+            {i === 8 && <div style={{ color: C.rose, fontSize: 12, marginTop: 4 }}>⚠ If anything other than "Not at all," please reach out to a mental health professional.</div>}
+          </div>
+          <div style={{ display: "flex", flexDirection: p ? "column" : "row", gap: p ? 6 : 8, flexWrap: "wrap" }}>
+            {PHQ9_OPTS.map((opt, v) => (
+              <button key={v} onClick={() => setAnswers(a => a.map((x, idx) => idx === i ? v : x))} style={{
+                padding: p ? "9px 12px" : "6px 12px", borderRadius: p ? 8 : 20,
+                border: `1px solid ${answers[i] === v ? C.mint : C.border}`,
+                background: answers[i] === v ? C.mintDim + "55" : C.surface,
+                color: answers[i] === v ? C.mint : C.textDim,
+                cursor: "pointer", fontSize: p ? 13 : 12, fontWeight: answers[i] === v ? 600 : 400,
+                textAlign: "left", width: p ? "100%" : "auto", transition: "all 0.15s"
+              }}>{opt} <span style={{ opacity: 0.5 }}>({v})</span></button>
+            ))}
+          </div>
+        </div>
+      ))}
+      <div style={{ background: C.card, border: `1px solid ${worked !== null ? C.mintDim : C.border}`, borderRadius: 10, padding: p ? "12px 12px" : 16 }}>
+        <div style={{ fontSize: p ? 13 : 14, marginBottom: 10, fontWeight: 600 }}>Were you able to work yesterday?</div>
+        <div style={{ display: "flex", flexDirection: p ? "column" : "row", gap: p ? 6 : 10 }}>
+          {[["Yes", true], ["No", false], ["N/A / Day off", "na"]].map(([label, val]) => (
+            <button key={label} onClick={() => setWorked(val)} style={{
+              padding: p ? "10px 14px" : "8px 16px", borderRadius: p ? 8 : 20,
+              border: `1px solid ${worked === val ? C.mint : C.border}`,
+              background: worked === val ? C.mintDim + "55" : C.surface,
+              color: worked === val ? C.mint : C.textDim,
+              cursor: "pointer", fontSize: p ? 13 : 13, fontWeight: worked === val ? 600 : 400,
+              textAlign: "left", width: p ? "100%" : "auto", transition: "all 0.15s"
+            }}>{label}</button>
+          ))}
+        </div>
+      </div>
+      {allAnswered && (
+        <div style={{ background: C.surface, border: `1px solid ${sev.color}55`, borderRadius: 10, padding: 16, textAlign: "center" }}>
+          <div style={{ fontSize: 13, color: C.textDim }}>Your score</div>
+          <div style={{ fontSize: p ? 32 : 36, fontWeight: 800, color: sev.color }}>{total}</div>
+          <div style={{ color: sev.color, fontWeight: 600 }}>{sev.label} Depression</div>
+        </div>
+      )}
+      <button onClick={submit} disabled={!allAnswered} style={{
+        background: allAnswered ? C.mint : C.border, color: allAnswered ? C.bg : C.textDim,
+        border: "none", borderRadius: 10, padding: p ? "15px" : "14px", fontSize: 15, fontWeight: 700,
+        cursor: allAnswered ? "pointer" : "not-allowed", transition: "all 0.2s"
+      }}>Submit Check-in</button>
+    </div>
+  );
+}
+
+// ── Trends ────────────────────────────────────────────────────────────────────
+function Trends({ phone: p, meds, logs, checkins, emergency, painLogs, breakthroughPain }) {
+  const last14 = Array.from({ length: 14 }, (_, i) => {
+    const d = new Date(); d.setDate(d.getDate() - (13 - i));
+    return d.toISOString().slice(0, 10);
+  });
+
+  const chartData = last14.map(date => {
+    const ci = checkins[date];
+    const dayLogs = logs[date] || {};
+    const total = Object.keys(dayLogs).length;
+    const taken = Object.values(dayLogs).filter(v => v === "taken").length;
+    const adherence = total > 0 ? Math.round((taken / total) * 100) : null;
+    const emCount = emergency.filter(e => e.date === date).length;
+    const dayPain = painLogs[date] || [];
+    const avgPain = dayPain.length ? parseFloat((dayPain.reduce((s, x) => s + x.rating, 0) / dayPain.length).toFixed(1)) : null;
+    const btCount = breakthroughPain.filter(b => b.date === date).length;
+    const avgBtPain = btCount ? parseFloat((breakthroughPain.filter(b => b.date === date).reduce((s, b) => s + b.rating, 0) / btCount).toFixed(1)) : null;
+    return {
+      date: date.slice(5), phq9: ci?.total ?? null, adherence, emCount,
+      worked: ci?.worked === true ? 1 : ci?.worked === false ? 0 : null,
+      avgPain, btCount, avgBtPain,
+    };
+  });
+
+  const TT = ({ active, payload, label }) => {
+    if (!active || !payload?.length) return null;
+    return (
+      <div style={{ background: C.card, border: `1px solid ${C.border}`, borderRadius: 8, padding: "8px 12px", fontSize: 12 }}>
+        <div style={{ fontWeight: 700, marginBottom: 4 }}>{label}</div>
+        {payload.map(px => px.value != null && <div key={px.name} style={{ color: px.color }}>{px.name}: {px.value}{px.name === "Adherence" ? "%" : ""}</div>)}
+      </div>
+    );
+  };
+
+  const ch = p ? 160 : 200;
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: p ? 16 : 24 }}>
+      <h2 style={{ margin: 0, fontSize: p ? 18 : 20, fontWeight: 700 }}>14-Day Trends</h2>
+
+      <ChartCard title="PHQ-9 Score" subtitle="Depression severity over time">
+        <ResponsiveContainer width="100%" height={ch}>
+          <ComposedChart data={chartData} margin={{ top: 8, right: 4, left: -14, bottom: 0 }}>
+            <CartesianGrid strokeDasharray="3 3" stroke={C.border} />
+            <XAxis dataKey="date" tick={{ fill: C.textDim, fontSize: p ? 9 : 11 }} />
+            <YAxis domain={[0, 27]} tick={{ fill: C.textDim, fontSize: p ? 9 : 11 }} />
+            <Tooltip content={<TT />} />
+            <Area type="monotone" dataKey="phq9" stroke={C.mint} fill={C.mint + "22"} strokeWidth={2} dot={{ fill: C.mint, r: 3 }} connectNulls name="PHQ-9" />
+          </ComposedChart>
+        </ResponsiveContainer>
+      </ChartCard>
+
+      <ChartCard title="Pain Levels" subtitle="Avg scheduled vs breakthrough pain">
+        <ResponsiveContainer width="100%" height={ch}>
+          <LineChart data={chartData} margin={{ top: 8, right: 4, left: -14, bottom: 0 }}>
+            <CartesianGrid strokeDasharray="3 3" stroke={C.border} />
+            <XAxis dataKey="date" tick={{ fill: C.textDim, fontSize: p ? 9 : 11 }} />
+            <YAxis domain={[0, 10]} tick={{ fill: C.textDim, fontSize: p ? 9 : 11 }} />
+            <Tooltip content={<TT />} />
+            <Line type="monotone" dataKey="avgPain" stroke={C.amber} strokeWidth={2} dot={{ fill: C.amber, r: 3 }} connectNulls name="Avg Pain (8hr)" />
+            <Line type="monotone" dataKey="avgBtPain" stroke={C.rose} strokeWidth={2} dot={{ fill: C.rose, r: 3 }} connectNulls name="Breakthrough" strokeDasharray="4 2" />
+          </LineChart>
+        </ResponsiveContainer>
+      </ChartCard>
+
+      <ChartCard title="Episodes & Emergency Doses" subtitle="Count per day">
+        <ResponsiveContainer width="100%" height={p ? 140 : 170}>
+          <BarChart data={chartData} margin={{ top: 8, right: 4, left: -14, bottom: 0 }}>
+            <CartesianGrid strokeDasharray="3 3" stroke={C.border} />
+            <XAxis dataKey="date" tick={{ fill: C.textDim, fontSize: p ? 9 : 11 }} />
+            <YAxis allowDecimals={false} tick={{ fill: C.textDim, fontSize: p ? 9 : 11 }} />
+            <Tooltip content={<TT />} />
+            <Bar dataKey="btCount" fill={C.rose} radius={[4,4,0,0]} name="Breakthrough Episodes" />
+            <Bar dataKey="emCount" fill={C.amber} radius={[4,4,0,0]} name="Emergency Doses" />
+          </BarChart>
+        </ResponsiveContainer>
+      </ChartCard>
+
+      <ChartCard title="Medication Adherence" subtitle="% of doses taken per day">
+        <ResponsiveContainer width="100%" height={p ? 130 : 160}>
+          <BarChart data={chartData} margin={{ top: 8, right: 4, left: -14, bottom: 0 }}>
+            <CartesianGrid strokeDasharray="3 3" stroke={C.border} />
+            <XAxis dataKey="date" tick={{ fill: C.textDim, fontSize: p ? 9 : 11 }} />
+            <YAxis domain={[0, 100]} tick={{ fill: C.textDim, fontSize: p ? 9 : 11 }} />
+            <Tooltip content={<TT />} />
+            <Bar dataKey="adherence" fill={C.mint} radius={[4,4,0,0]} name="Adherence" />
+          </BarChart>
+        </ResponsiveContainer>
+      </ChartCard>
+
+      <ChartCard title="Work Capacity" subtitle="Able to work (from daily check-in)">
+        <ResponsiveContainer width="100%" height={p ? 120 : 140}>
+          <BarChart data={chartData} margin={{ top: 8, right: 4, left: -14, bottom: 0 }}>
+            <CartesianGrid strokeDasharray="3 3" stroke={C.border} />
+            <XAxis dataKey="date" tick={{ fill: C.textDim, fontSize: p ? 9 : 11 }} />
+            <YAxis domain={[0,1]} tickFormatter={v => v === 1 ? "Yes" : "No"} tick={{ fill: C.textDim, fontSize: p ? 9 : 10 }} />
+            <Tooltip content={<TT />} />
+            <Bar dataKey="worked" fill={C.mint + "99"} radius={[4,4,0,0]} name="Able to work" />
+          </BarChart>
+        </ResponsiveContainer>
+      </ChartCard>
+
+      {/* Summary table */}
+      <div style={{ background: C.card, border: `1px solid ${C.border}`, borderRadius: 12, padding: p ? 14 : 20 }}>
+        <div style={{ fontWeight: 700, fontSize: p ? 14 : 15, marginBottom: 14 }}>Daily Summary</div>
+        <div style={{ overflowX: "auto", WebkitOverflowScrolling: "touch" }}>
+          <table style={{ width: "100%", borderCollapse: "collapse", fontSize: p ? 11 : 12 }}>
+            <thead>
+              <tr style={{ color: C.textDim }}>
+                {["Date","PHQ-9","Severity","Pain","BT","Adhere","Worked"].map(h => (
+                  <th key={h} style={{ textAlign: "left", padding: "5px 8px", borderBottom: `1px solid ${C.border}`, whiteSpace: "nowrap" }}>{h}</th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {[...chartData].reverse().map(row => {
+                const sev = row.phq9 !== null ? phqSeverity(row.phq9) : null;
+                return (
+                  <tr key={row.date} style={{ borderBottom: `1px solid ${C.border}22` }}>
+                    <td style={{ padding: "7px 8px" }}>{row.date}</td>
+                    <td style={{ padding: "7px 8px", color: sev?.color || C.textDim }}>{row.phq9 ?? "—"}</td>
+                    <td style={{ padding: "7px 8px", color: sev?.color || C.textDim, whiteSpace: "nowrap" }}>{sev?.label || "—"}</td>
+                    <td style={{ padding: "7px 8px", color: row.avgPain != null ? painColor(row.avgPain) : C.textDim }}>{row.avgPain != null ? `${row.avgPain}` : "—"}</td>
+                    <td style={{ padding: "7px 8px", color: row.btCount > 0 ? C.rose : C.textDim }}>{row.btCount || "—"}</td>
+                    <td style={{ padding: "7px 8px", color: row.adherence != null ? C.mint : C.textDim }}>{row.adherence != null ? `${row.adherence}%` : "—"}</td>
+                    <td style={{ padding: "7px 8px", color: row.worked === 1 ? C.mint : row.worked === 0 ? C.rose : C.textDim }}>{row.worked === 1 ? "Yes" : row.worked === 0 ? "No" : "—"}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function ChartCard({ title, subtitle, children }) {
+  return (
+    <div style={{ background: C.card, border: `1px solid ${C.border}`, borderRadius: 12, padding: 16 }}>
+      <div style={{ fontWeight: 700, fontSize: 14, marginBottom: 2 }}>{title}</div>
+      <div style={{ fontSize: 11, color: C.textDim, marginBottom: 14 }}>{subtitle}</div>
+      {children}
+    </div>
+  );
+}
+
+// ── Shared ────────────────────────────────────────────────────────────────────
+function Section({ title, children, action }) {
+  return (
+    <div>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 10 }}>
+        <h3 style={{ margin: 0, fontSize: 15, fontWeight: 700 }}>{title}</h3>
+        {action}
+      </div>
+      {children}
+    </div>
+  );
+}
+function EmptyState({ msg }) {
+  return <div style={{ background: C.card, border: `1px solid ${C.border}`, borderRadius: 10, padding: 20, textAlign: "center", color: C.textDim, fontSize: 13 }}>{msg}</div>;
+}
+function Btn({ onClick, color, bg, children, disabled, full }) {
+  return (
+    <button onClick={onClick} disabled={disabled} style={{
+      padding: "8px 14px", borderRadius: 7, border: `1px solid ${color}44`, background: bg,
+      color, cursor: disabled ? "not-allowed" : "pointer", fontSize: 13, fontWeight: 600,
+      transition: "all 0.15s", whiteSpace: "nowrap",
+      width: full ? "100%" : "auto", flex: full ? 1 : "none"
+    }}>{children}</button>
+  );
+}
+const inputStyle = {
+  background: "#1a2235", border: "1px solid #2a3850", color: "#e8edf4",
+  padding: "10px 12px", borderRadius: 8, fontSize: 15, outline: "none",
+  width: "100%", boxSizing: "border-box", WebkitAppearance: "none"
+};
+const selectStyle = { ...inputStyle, cursor: "pointer" };
+
+    ReactDOM.createRoot(document.getElementById('root')).render(
+      React.createElement(React.StrictMode, null, React.createElement(App))
+    );
+  </script>
+</body>
+</html>
